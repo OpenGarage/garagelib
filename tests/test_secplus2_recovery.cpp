@@ -149,4 +149,38 @@ static void openings_refresh_priority() {
   test_now=32300; g.loop(); assert(uart->tx.size()==recovery_count+19);
   g.stop(); SecPlusCommon::delete_sw_serial();
 }
-int main() { policy(); integrated(); corrupt_release(); openings_refresh_priority(); std::puts("Sec+ 2.0 recovery: policy, outage, collisions, partial writes, corrupt release, self echo and no-replay tests passed"); }
+static unsigned available_codes;
+static uint32_t supplied = 321;
+static bool take_code(uint32_t &out) {
+  if (!available_codes) return false;
+  --available_codes;
+  out = supplied++;
+  return true;
+}
+
+static void limited_source() {
+  SecPlus2::Garage g(0x56782908,5,15);
+  assert(g.set_rolling_code_source(take_code));
+  test_now=1000; g.begin(); g.reset_state();
+  auto *uart=SecPlusCommon::sw_serial;
+  g.loop(); assert(uart->tx.empty() && !g.control_fault);
+  available_codes=3;
+  test_rx_high=1; g.loop(); assert(g.query_cached && supplied==322);
+  test_rx_high=0; test_now+=100; g.loop();
+  uint32_t code,data; uint64_t fixed;
+  assert(decode_wireline(uart->tx.data(),&code,&fixed,&data)==0 && code==321);
+  test_now+=100; g.loop(); status(g); test_now+=100; g.loop();
+  assert(g.recovery.ready(test_now) && available_codes==0);
+  assert(g.open_door()<0 && !g.command_pending());
+  available_codes=1;
+  assert(g.open_door()<0 && !g.command_pending());
+  size_t before=uart->tx.size(); test_now+=100; g.loop();
+  assert(uart->tx.size()==before && !g.control_fault);
+  available_codes=2;
+  assert(g.open_door()==0 && g.buf.get_size()==2);
+  g.loop(); test_now+=250; g.loop();
+  assert(uart->tx.size()==before+38 && !g.command_pending());
+  SecPlusCommon::delete_sw_serial();
+}
+
+int main() { limited_source(); policy(); integrated(); corrupt_release(); openings_refresh_priority(); std::puts("Sec+ 2.0 recovery: policy, outage, collisions, partial writes, corrupt release, self echo and no-replay tests passed"); }

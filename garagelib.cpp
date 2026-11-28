@@ -62,6 +62,8 @@ namespace SecPlusCommon {
 				size -= 1;
 			}
 
+			void discard_tail() { --size; }
+
 			uint8_t *push_next() {
 				if (size == buffer_capacity) {
 					return nullptr;
@@ -202,6 +204,12 @@ namespace SecPlus2 {
 				return true;
 			}
 
+			bool set_rolling_code_source(bool (*source)(uint32_t &)) {
+				if (started) return false;
+				code_source = source;
+				return true;
+			}
+
 			void begin() {
 				if (!client_id) return;
 				started = true; enabled=true;
@@ -335,7 +343,9 @@ namespace SecPlus2 {
 					const Command cmd=due==SecPlus2Recovery::Query::OPENINGS || due==SecPlus2Recovery::Query::NONE ?
 					    Command::GET_OPENINGS : Command::GET_STATUS;
 					query_is_extra=due==SecPlus2Recovery::Query::NONE;
-					if (encode_data(static_cast<uint16_t>(cmd),0,0,query_packet)<0) {
+					const int8_t encoded = encode_data(static_cast<uint16_t>(cmd),0,0,query_packet);
+					if (encoded == no_reserved_code) return; // Try again after the application refills.
+					if (encoded < 0) {
 						++query_failures; recovery.sent(now,false); return;
 					}
 					query_cached=true;
@@ -434,7 +444,8 @@ namespace SecPlus2 {
 		private:
 			uint32_t client_id;
 			bool started = false;
-			// Rolling code can just start at 0 since it will end up resycing while it tries to update it's state at the start.
+			bool (*code_source)(uint32_t &) = nullptr;
+			static constexpr int8_t no_reserved_code = -3;
 			uint32_t rolling_code = 0;
 			bool check_collision;
 			bool ask_for_status = false, ask_for_openings=false;
@@ -480,7 +491,9 @@ namespace SecPlus2 {
 				if (packet) {
 					*packet = delay >> 8;
 					*(packet + 1) = delay & 0xFF;
-					return encode_data(static_cast<uint16_t>(command), data_low, data_high, packet + SecPlusCommon::metadata_size);
+					const int8_t result = encode_data(static_cast<uint16_t>(command), data_low, data_high, packet + SecPlusCommon::metadata_size);
+					if (result < 0) buf.discard_tail();
+					return result;
 				} else {
 					return -1;
 				}
@@ -533,6 +546,11 @@ namespace SecPlus2 {
 				// Pairty from ratgdo seems to be unused so data is encoded without it
 				uint64_t fixed = client_id | (((uint64_t) command & 0xF00) << 24);
 				uint32_t data = (command & 0xFF) | (((uint64_t) data_low & 0xF) << 8) | ((uint64_t) data_high << 16);
+				if (code_source) {
+					uint32_t code;
+					if (!code_source(code)) return no_reserved_code;
+					return encode_wireline(code, fixed, data, packet);
+				}
 				int8_t res = encode_wireline(rolling_code, fixed, data, packet);
 				rolling_code = (rolling_code + 1) & 0xfffffff;
 				return res;
